@@ -1,0 +1,84 @@
+name: Manual Build DNGuardUnpacker
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Build Configuration"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+      branch:
+        description: "Branch / Ref (leave empty = current)"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.branch || github.ref }}
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            6.0.x
+
+      - name: Show environment
+        run: |
+          dotnet --info
+          Get-ChildItem -Recurse -Include *.sln,*.csproj | Select-Object FullName
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: |
+          dotnet build `
+            -c ${{ github.event.inputs.configuration }} `
+            --no-restore `
+            -p:Platform="AnyCPU"
+
+      - name: List outputs
+        run: |
+          Get-ChildItem -Recurse -Path bin -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.PSIsContainer } |
+            Select-Object FullName, Length
+
+      - name: Package artifacts
+        run: |
+          $cfg = "${{ github.event.inputs.configuration }}"
+          $staging = Join-Path $env:RUNNER_TEMP "DNGuardUnpacker-$cfg"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+
+          Get-ChildItem -Path . -Recurse -Filter "bin" -Directory | ForEach-Object {
+            $bin = $_.FullName
+            Get-ChildItem -Path $bin -Recurse -File |
+              Where-Object {
+                $_.FullName -match "\\$cfg\\" -and
+                $_.Extension -match '\.(exe|dll|pdb|config|json)$'
+              } | ForEach-Object {
+                Copy-Item $_.FullName -Destination $staging -Force
+              }
+          }
+
+          Compress-Archive `
+            -Path (Join-Path $staging "*") `
+            -DestinationPath (Join-Path $env:RUNNER_TEMP "DNGuardUnpacker-$cfg.zip") `
+            -Force
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DNGuardUnpacker-${{ github.event.inputs.configuration }}
+          path: ${{ runner.temp }}/DNGuardUnpacker-${{ github.event.inputs.configuration }}.zip
+          if-no-files-found: error
